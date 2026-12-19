@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Layout from '../components/Layout.jsx';
 import { useToast } from '../components/Toast.jsx';
@@ -25,6 +25,21 @@ function shift(iso, days) {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * The ranges the ad-account panel offers. Today is the default because the
+ * question this panel answers most mornings is "how is today going", but
+ * yesterday and a week back are the next two, and they cost the same.
+ */
+const FB_RANGES = {
+  today: { label: 'Today', from: (t) => t, to: (t) => t },
+  yesterday: { label: 'Yesterday', from: (t) => shift(t, -1), to: (t) => shift(t, -1) },
+  last7: { label: 'Last 7 days', from: (t) => shift(t, -6), to: (t) => t },
+  last14: { label: 'Last 14 days', from: (t) => shift(t, -13), to: (t) => t },
+  last30: { label: 'Last 30 days', from: (t) => shift(t, -29), to: (t) => t },
+  thisMonth: { label: 'This month', from: (t) => `${t.slice(0, 7)}-01`, to: (t) => t },
+  custom: { label: 'Custom range…', custom: true },
+};
+
 export default function Dashboard() {
   const toast = useToast();
 
@@ -49,6 +64,13 @@ export default function Dashboard() {
   const [fbState, setFbState] = useState('loading'); // loading | ok | none | error
   const [fbRefreshing, setFbRefreshing] = useState(false);
   const [todayIso, setTodayIso] = useState('');
+
+  /* The period the ad-account panel covers. The four figures above the table
+     are the same fetch, so they follow it — which is why they no longer say
+     "Today's" unless they are. */
+  const [fbRangeKey, setFbRangeKey] = useState('today');
+  const [fbFrom, setFbFrom] = useState('');
+  const [fbTo, setFbTo] = useState('');
 
   const [calculating, setCalculating] = useState(false);
 
@@ -119,13 +141,23 @@ export default function Dashboard() {
    * conversion cards sat on "—" waiting for Facebook. They are separate
    * requests and must fail, and finish, separately.
    */
+  const fbRange = useMemo(() => {
+    if (!todayIso) return null;
+    const r = FB_RANGES[fbRangeKey];
+    if (r.custom) {
+      if (!fbFrom || !fbTo) return null;
+      return { from: fbFrom, to: fbTo };
+    }
+    return { from: r.from(todayIso), to: r.to(todayIso) };
+  }, [fbRangeKey, fbFrom, fbTo, todayIso]);
+
   const loadAccounts = useCallback(async (refresh = false) => {
-    if (!todayIso) return;
+    if (!fbRange) return;
     if (refresh) setFbRefreshing(true);
     try {
       /* Which accounts this covers is the selection saved on FB Settings —
          the server reads it, so nothing about it travels in the URL. */
-      const fb = await api.finalData.accounts({ from: todayIso, to: todayIso, refresh });
+      const fb = await api.finalData.accounts({ ...fbRange, refresh });
       setFbToday(fb.totals || null);
       setFbRows(fb.rows || []);
       setFbNotes(fb.notes || []);
@@ -140,7 +172,7 @@ export default function Dashboard() {
     } finally {
       setFbRefreshing(false);
     }
-  }, [todayIso]);
+  }, [fbRange]);
 
   useEffect(() => {
     setFbState('loading');
@@ -148,6 +180,19 @@ export default function Dashboard() {
   }, [loadAccounts]);
 
   const refreshAccounts = () => loadAccounts(true);
+
+  const chooseFbRange = (key) => {
+    setFbRangeKey(key);
+    if (key === 'custom' && !fbFrom && todayIso) {
+      setFbFrom(shift(todayIso, -6));
+      setFbTo(todayIso);
+    }
+  };
+
+  /* "Today's ad spend" over a fortnight would be a lie, so the labels follow
+     the period rather than naming one. */
+  const isToday = fbRangeKey === 'today';
+  const statLabel = (what) => (isToday ? `Today's ${what}` : what[0].toUpperCase() + what.slice(1));
 
   const byStatus = (status) =>
     requests.filter((r) => String(r.status).toLowerCase() === status).length;
@@ -229,12 +274,13 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* ── Today, every ad account: spend against the Tonic revenue it matched ── */}
+      {/* ── The chosen period, every selected ad account: spend against the
+             Tonic revenue it matched ── */}
       {fbState !== 'none' && (
         <>
           <div className="stats">
             <div className="stat">
-              <div className="stat-label">Today's ad spend</div>
+              <div className="stat-label">{statLabel('ad spend')}</div>
               <div className="stat-value">
                 {fbState === 'loading' ? '—' : money(fbToday?.spend)}
               </div>
@@ -242,23 +288,25 @@ export default function Dashboard() {
                 {fbState === 'ok'
                   ? `${fbToday?.accounts ?? 0} ad account${fbToday?.accounts === 1 ? '' : 's'}`
                   : 'selected ad accounts'}
+                {/* Named only when it is not today, which the labels say. */}
+                {!isToday && fbRange && ` · ${fbRange.from} to ${fbRange.to}`}
               </div>
             </div>
             <div className="stat">
-              <div className="stat-label">Today's revenue</div>
+              <div className="stat-label">{statLabel('revenue')}</div>
               <div className="stat-value">
                 {fbState === 'loading' ? '—' : money(fbToday?.revenue)}
               </div>
               <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>matched to adsets</div>
             </div>
             <div className="stat">
-              <div className="stat-label">Today's profit</div>
+              <div className="stat-label">{statLabel('profit')}</div>
               <div className={`stat-value ${fbState === 'ok' ? tone(fbToday?.profit) : ''}`}>
                 {fbState === 'loading' ? '—' : money(fbToday?.profit)}
               </div>
             </div>
             <div className="stat">
-              <div className="stat-label">Today's ROI</div>
+              <div className="stat-label">{isToday ? "Today's ROI" : 'ROI'}</div>
               <div className={`stat-value ${fbState === 'ok' ? tone(fbToday?.roi) : ''}`}>
                 {fbState === 'loading' ? '—'
                   : fbToday?.roi == null ? '—'
@@ -269,7 +317,43 @@ export default function Dashboard() {
 
           <div className="card" style={{ marginBottom: 18 }}>
             <div className="card-head" style={{ flexWrap: 'wrap', gap: 10 }}>
-              <h2>By ad account</h2>
+              <div className="toolbar">
+                <h2>By ad account</h2>
+                {/* Governs the four figures above as well: they are the same
+                    fetch, and two fetches would be two Facebook calls per
+                    account for no gain. */}
+                <select
+                  value={fbRangeKey}
+                  onChange={(e) => chooseFbRange(e.target.value)}
+                  style={{ width: 'auto', minWidth: 140 }}
+                  aria-label="Period"
+                >
+                  {Object.entries(FB_RANGES).map(([key, r]) => (
+                    <option key={key} value={key}>{r.label}</option>
+                  ))}
+                </select>
+                {FB_RANGES[fbRangeKey].custom && (
+                  <>
+                    <input
+                      type="date"
+                      value={fbFrom}
+                      max={fbTo || todayIso}
+                      onChange={(e) => setFbFrom(e.target.value)}
+                      style={{ width: 'auto' }}
+                      aria-label="From"
+                    />
+                    <input
+                      type="date"
+                      value={fbTo}
+                      min={fbFrom}
+                      max={todayIso}
+                      onChange={(e) => setFbTo(e.target.value)}
+                      style={{ width: 'auto' }}
+                      aria-label="To"
+                    />
+                  </>
+                )}
+              </div>
               <div className="toolbar">
                 {fbFetchedAt && (
                   <span className="muted" style={{ fontSize: 12 }}>
@@ -306,7 +390,7 @@ export default function Dashboard() {
                 </p>
               </div>
             ) : (
-              <div className="table-scroll" style={{ '--table-min': '780px' }}>
+              <div className="table-scroll" style={{ '--table-min': '860px' }}>
                 <table>
                   <thead>
                     <tr>
@@ -317,6 +401,7 @@ export default function Dashboard() {
                       <th className="num">ROI</th>
                       <th className="num" title="Spend per Tonic session click">CPL</th>
                       <th className="num" title="Revenue per Tonic session click">RPC</th>
+                      <th className="num" title="Tonic session clicks — the clicks that earn the revenue">Conv.</th>
                       <th className="num" title="Adsets with Tonic revenue against them, of all adsets with spend">Matched</th>
                     </tr>
                   </thead>
@@ -338,7 +423,7 @@ export default function Dashboard() {
                         {r.error ? (
                           /* A row of zeros would read as "spent nothing" rather
                              than "could not be asked", so it says which. */
-                          <td className="muted" colSpan={7}>{r.error}</td>
+                          <td className="muted" colSpan={8}>{r.error}</td>
                         ) : (
                           <>
                             <td className="num">{money(r.spend)}</td>
@@ -347,6 +432,7 @@ export default function Dashboard() {
                             <td className={`num ${tone(r.roi)}`}>{r.roi == null ? '—' : `${r.roi} %`}</td>
                             <td className="num">{r.cpl == null ? '—' : money(r.cpl)}</td>
                             <td className="num">{r.rpc == null ? '—' : money(r.rpc)}</td>
+                            <td className="num">{count(r.conversions)}</td>
                             <td className="num muted">{r.matched} / {r.adsets}</td>
                           </>
                         )}
@@ -365,6 +451,7 @@ export default function Dashboard() {
                         </td>
                         <td className="num">{fbToday.cpl == null ? '—' : money(fbToday.cpl)}</td>
                         <td className="num">{fbToday.rpc == null ? '—' : money(fbToday.rpc)}</td>
+                        <td className="num">{count(fbToday.conversions)}</td>
                         <td />
                       </tr>
                     </tfoot>
